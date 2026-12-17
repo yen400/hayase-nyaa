@@ -1,7 +1,9 @@
 // Nyaa.si extension for Hayase — searches the Nyaa RSS feed for anime releases.
 // Plain ES module, no imports, so no bundling is needed.
 
-const BASE = 'https://nyaa.si'
+const MIRRORS = ['https://nyaa.si', 'https://nyaa.land', 'https://nya.iss.one', 'https://nyaa.digital']
+const BASE = MIRRORS[0]
+let active = 0 // index of the mirror that last worked
 const UNITS = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 }
 
 const decode = s => s
@@ -64,30 +66,35 @@ const queued = fn => {
   return run
 }
 
-async function getRSS (url, fetchFn, deadline) {
-  const hit = cache.get(url)
+async function getRSS (path, fetchFn, deadline) {
+  const hit = cache.get(path)
   if (hit && Date.now() - hit.t < 60000) return hit.text
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let last = 'Nyaa did not answer.'
+  // Try each mirror once, starting with the one that worked last; move on at once on 429 / errors
+  for (let i = 0; i < MIRRORS.length; i++) {
+    const idx = (active + i) % MIRRORS.length
     const left = deadline - Date.now()
-    if (left < 1500) break
-    const res = await timeout(queued(() => fetchFn(url)), left)
-    if (res.status === 429) {
-      if (deadline - Date.now() > 3500) { await sleep(2000); continue }
-      break
+    if (left < 2000) break
+    try {
+      const res = await timeout(queued(() => fetchFn(MIRRORS[idx] + path)), Math.min(left, 4000))
+      if (res.status === 429) { last = 'Nyaa is rate-limiting you (HTTP 429) on every mirror tried. Wait a few minutes, then try again.'; continue }
+      if (!res.ok) { last = `Nyaa returned HTTP ${res.status}. Try again in a minute.`; continue }
+      const text = await timeout(res.text(), Math.max(1000, deadline - Date.now()))
+      active = idx
+      cache.set(path, { t: Date.now(), text })
+      return text
+    } catch (e) {
+      last = e.message || last
     }
-    if (!res.ok) throw new Error(`Nyaa returned HTTP ${res.status}. Try again in a minute.`)
-    const text = await timeout(res.text(), Math.max(1000, deadline - Date.now()))
-    cache.set(url, { t: Date.now(), text })
-    return text
   }
-  throw new Error('Nyaa is rate-limiting you (HTTP 429). Wait 1-2 minutes without searching, then try again.')
+  throw new Error(last)
 }
 
 async function search (q, options, fetchFn, type, deadline) {
   const category = options?.category || '1_2' // 1_2 = Anime - English-translated
   const filter = options?.trustedOnly ? 2 : 0 // 0 no filter, 1 no remakes, 2 trusted only
-  const url = `${BASE}/?page=rss&q=${encodeURIComponent(q)}&c=${category}&f=${filter}&s=seeders&o=desc`
-  return parseRSS(await getRSS(url, fetchFn, deadline), type)
+  const path = `/?page=rss&q=${encodeURIComponent(q)}&c=${category}&f=${filter}&s=seeders&o=desc`
+  return parseRSS(await getRSS(path, fetchFn, deadline), type)
 }
 
 // Search the main title first; try the alternative title only if results are thin and time remains
