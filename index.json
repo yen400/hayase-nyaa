@@ -4,7 +4,7 @@
     "name": "Nyaa",
     "description": "Anime torrents from nyaa.si (English-translated by default)",
     "id": "nyaa-si",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "type": "torrent",
     "accuracy": "medium",
     "icon": "https://nyaa.si/static/favicon.png",
