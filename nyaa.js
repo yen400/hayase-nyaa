@@ -44,13 +44,15 @@ export function parseRSS (xml, type) {
 
 const pad = n => String(n).padStart(2, '0')
 
-// --- Rate limiting: Nyaa returns HTTP 429 if hit too fast, so queue every request,
-// space them out, retry once on 429 and cache identical searches for a minute.
-const GAP = 2000
+// --- Rate limiting. Hayase kills an extension call after 10s, so everything here
+// must finish (or fail with a clear message) in about 8s.
+const GAP = 1000
+const BUDGET = 8000
 let lastRun = 0
 let chain = Promise.resolve()
 const cache = new Map()
 const sleep = ms => new Promise(r => setTimeout(r, ms))
+const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('Nyaa did not answer in time. Check your connection or try again.')), ms))])
 
 const queued = fn => {
   const run = chain.then(async () => {
@@ -62,39 +64,43 @@ const queued = fn => {
   return run
 }
 
-async function getRSS (url, fetchFn) {
+async function getRSS (url, fetchFn, deadline) {
   const hit = cache.get(url)
   if (hit && Date.now() - hit.t < 60000) return hit.text
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await queued(() => fetchFn(url))
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const left = deadline - Date.now()
+    if (left < 1500) break
+    const res = await timeout(queued(() => fetchFn(url)), left)
     if (res.status === 429) {
-      await sleep(4000 * (attempt + 1))
-      continue
+      if (deadline - Date.now() > 3500) { await sleep(2000); continue }
+      break
     }
     if (!res.ok) throw new Error(`Nyaa returned HTTP ${res.status}. Try again in a minute.`)
-    const text = await res.text()
+    const text = await timeout(res.text(), Math.max(1000, deadline - Date.now()))
     cache.set(url, { t: Date.now(), text })
     return text
   }
-  throw new Error('Nyaa is rate-limiting requests (HTTP 429). Wait about a minute, then search again.')
+  throw new Error('Nyaa is rate-limiting you (HTTP 429). Wait 1-2 minutes without searching, then try again.')
 }
 
-async function search (q, options, fetchFn, type) {
+async function search (q, options, fetchFn, type, deadline) {
   const category = options?.category || '1_2' // 1_2 = Anime - English-translated
   const filter = options?.trustedOnly ? 2 : 0 // 0 no filter, 1 no remakes, 2 trusted only
   const url = `${BASE}/?page=rss&q=${encodeURIComponent(q)}&c=${category}&f=${filter}&s=seeders&o=desc`
-  return parseRSS(await getRSS(url, fetchFn), type)
+  return parseRSS(await getRSS(url, fetchFn, deadline), type)
 }
 
-// Search the main title first; only try alternative titles if results are thin
+// Search the main title first; try the alternative title only if results are thin and time remains
 async function searchTitles (query, options, build, type) {
   const fetchFn = query.fetch || fetch
+  const deadline = Date.now() + BUDGET
   const titles = [...new Set((query.titles || []).filter(Boolean))].slice(0, 2)
   if (!titles.length) return []
   const seen = new Map()
   for (const t of titles) {
+    if (seen.size && deadline - Date.now() < 4000) break
     try {
-      for (const r of await search(build(t), options, fetchFn, type)) if (!seen.has(r.hash)) seen.set(r.hash, r)
+      for (const r of await search(build(t), options, fetchFn, type, deadline)) if (!seen.has(r.hash)) seen.set(r.hash, r)
     } catch (e) {
       if (!seen.size && t === titles[titles.length - 1]) throw e
     }
