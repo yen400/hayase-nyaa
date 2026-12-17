@@ -12,8 +12,8 @@
     "url": "aHR0cHM6Ly9ueWFhLnNp",
     "languages": ["en"],
     "rateLimit": 2,
-    "code": "https://cdn.jsdelivr.net/gh/yen400/hayase-nyaa@main/nyaa.js",
-    "update": "https://cdn.jsdelivr.net/gh/yen400/hayase-nyaa@main/index.json",
+    "code": "https://raw.githubusercontent.com/yen400/hayase-nyaa/main/nyaa.js",
+    "update": "https://raw.githubusercontent.com/yen400/hayase-nyaa/main/index.json",
     "options": {
       "category": {
         "type": "string",
