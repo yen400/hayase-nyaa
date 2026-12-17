@@ -44,30 +44,61 @@ export function parseRSS (xml, type) {
 
 const pad = n => String(n).padStart(2, '0')
 
+// --- Rate limiting: Nyaa returns HTTP 429 if hit too fast, so queue every request,
+// space them out, retry once on 429 and cache identical searches for a minute.
+const GAP = 2000
+let lastRun = 0
+let chain = Promise.resolve()
+const cache = new Map()
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+const queued = fn => {
+  const run = chain.then(async () => {
+    const wait = lastRun + GAP - Date.now()
+    if (wait > 0) await sleep(wait)
+    try { return await fn() } finally { lastRun = Date.now() }
+  })
+  chain = run.catch(() => {})
+  return run
+}
+
+async function getRSS (url, fetchFn) {
+  const hit = cache.get(url)
+  if (hit && Date.now() - hit.t < 60000) return hit.text
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await queued(() => fetchFn(url))
+    if (res.status === 429) {
+      await sleep(4000 * (attempt + 1))
+      continue
+    }
+    if (!res.ok) throw new Error(`Nyaa returned HTTP ${res.status}. Try again in a minute.`)
+    const text = await res.text()
+    cache.set(url, { t: Date.now(), text })
+    return text
+  }
+  throw new Error('Nyaa is rate-limiting requests (HTTP 429). Wait about a minute, then search again.')
+}
+
 async function search (q, options, fetchFn, type) {
   const category = options?.category || '1_2' // 1_2 = Anime - English-translated
   const filter = options?.trustedOnly ? 2 : 0 // 0 no filter, 1 no remakes, 2 trusted only
   const url = `${BASE}/?page=rss&q=${encodeURIComponent(q)}&c=${category}&f=${filter}&s=seeders&o=desc`
-  const res = await fetchFn(url)
-  if (!res.ok) throw new Error(`Nyaa returned HTTP ${res.status}. Try again in a minute.`)
-  return parseRSS(await res.text(), type)
+  return parseRSS(await getRSS(url, fetchFn), type)
 }
 
-// Run the search for up to 3 alternative titles and merge by info hash
+// Search the main title first; only try alternative titles if results are thin
 async function searchTitles (query, options, build, type) {
   const fetchFn = query.fetch || fetch
-  const titles = [...new Set((query.titles || []).filter(Boolean))].slice(0, 3)
+  const titles = [...new Set((query.titles || []).filter(Boolean))].slice(0, 2)
   if (!titles.length) return []
   const seen = new Map()
   for (const t of titles) {
-    let results
     try {
-      results = await search(build(t), options, fetchFn, type)
+      for (const r of await search(build(t), options, fetchFn, type)) if (!seen.has(r.hash)) seen.set(r.hash, r)
     } catch (e) {
       if (!seen.size && t === titles[titles.length - 1]) throw e
-      continue
     }
-    for (const r of results) if (!seen.has(r.hash)) seen.set(r.hash, r)
+    if (seen.size >= 5) break
   }
   return [...seen.values()]
 }
